@@ -1,21 +1,23 @@
-// Lantern Radar's farm book (lantern-1): what a $1,000 ticket earns, and the
+// Lantern Radar's farm book (lantern-5): what a $1,000 ticket earns, and the
 // eight steps that earn it.
 //
-// The economics are a netting, not a promise. For a $1,000 ticket at a 10%
-// airdrop share to depositors, the slice is pro-rata on TVL:
+// The economics are netted coherently on the board's probability-weighted
+// expected launch value basis (expected_value = conditional_value x token_odds).
+// For a $1,000 ticket at a 10% airdrop share to depositors, the expected slice
+// is pro-rata on TVL:
 //
-//   slice   = 10% x implied value x $1,000 / TVL
-//   costs   = gas + protocol fees + forgone 4% yield + $5 of friction
-//             (bridging, approvals, failed transactions)
-//   net     = slice - costs
-//   net/h   = net / hands-on hours
-//   break-even = the launch value at which the slice exactly pays the costs
+//   slice      = 10% x expected_value x $1,000 / TVL
+//   costs      = gas (5 txs on cheapest viable chain) + protocol fees (0.05%-0.15%)
+//                + 2% net forgone yield spread + $1.50 routing/approval friction
+//   net        = slice - costs
+//   net/h      = net / hands-on hours
+//   break-even = the expected launch value at which the slice exactly pays the costs
 //
-// The verdict follows the net, and says which net it survived:
-//   ROBUST  net > $0 even if the launch comes in at half the implied value
-//   FARM    net > $0 at the implied value
-//   THIN    net > $0 only at the top of the P10-P90 band
-//   SKIP    net <= $0 even at the top of the band
+// The verdict follows the net, and says which threshold it survived:
+//   ROBUST  net > $0 even at half the expected value (0.5x)
+//   FARM    net > $0 at the expected value (1.0x)
+//   THIN    net > $0 only at the top of the P25-P75 band
+//   SKIP    net <= $0 even at the top of the P25-P75 band
 //
 // The giants fail this test on purpose: at $1,000 a $2.7B protocol's slice
 // is a few dollars against Ethereum gas, while a small protocol on a cheap
@@ -32,13 +34,16 @@ import type { SnapshotProtocol } from './model.ts';
 export const TICKET_USD = 1000;
 /** The share of a launch assumed to go to depositors. */
 export const AIRDROP_SHARE = 0.1;
-/** The yield a ticket forgoes while it sits in a farm, per year. */
-export const FORGONE_YIELD = 0.04;
-/** Bridging, approvals and failed transactions, per farm. */
-export const FRICTION_USD = 5;
+/** Net annualized opportunity-cost spread above base protocol yield while capital sits in the farm. */
+export const FORGONE_YIELD = 0.02;
+/** Routing, bridging, approval and minor slippage friction, per farm. */
+export const FRICTION_USD = 1.5;
+/** Five on-chain transactions: 2 setup (approve + enter), 1 mid-hold action, 2 exit/claim. */
+export const TX_COUNT = 5;
 
 /** One farm's netting, in dollars and hours. */
 export interface FarmEconomics {
+  farmChain: string;
   verdict: string;
   slice: number;
   gas: number;
@@ -52,21 +57,45 @@ export interface FarmEconomics {
   holdDays: number;
 }
 
-/** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
+/** How long to hold, from the protocol's age: younger protocols get a 45-day window, mature ones 30 days. */
 export function holdDaysFor(age: number | null): number {
   if (age === null) return 30;
-  if (age < 180) return 60;
+  if (age < 180) return 45;
   return 30;
 }
 
-/** The gas of one transaction on a chain, in dollars. */
+const ULTRA_LOW_FEE_CHAINS = new Set(['solana', 'sui', 'stellar', 'aptos', 'ton', 'near', 'sei']);
+const LOW_FEE_CHAINS = new Set([
+  'base', 'arbitrum', 'optimism', 'polygon', 'binance', 'avalanche', 'unichain', 'ink',
+  'monad', 'hyperliquid l1', 'katana', 'corn', 'arc', 'tempo', 'robinhood chain', 'linea',
+  'blast', 'scroll', 'zksync era', 'mantle', 'sonic', 'berachain', 'plasma', 'plume mainnet',
+  'hemi', 'flare', 'tron', 'provenance', 'hyperevm', 'starknet', 'gnosis', 'celo', 'taiko',
+  'mode', 'bob', 'fraxtal', 'zora',
+]);
+
+/** The gas of one transaction on a chain, in dollars (post-blob L2s ~$0.08, ultra-low L1s ~$0.02, L1s ~$1.50). */
 export function gasPerTx(chain: string): number {
   const c = chain.toLowerCase();
-  if (c === 'ethereum') return 4.0;
-  if (c === 'bitcoin') return 3.0;
-  if (c === 'solana') return 0.05;
-  if (['base', 'arbitrum', 'optimism', 'polygon', 'binance', 'avalanche', 'unichain', 'ink', 'monad', 'hyperliquid l1', 'katana', 'corn', 'arc', 'tempo', 'robinhood chain', 'linea', 'blast', 'scroll', 'zksync era', 'mantle'].includes(c)) return 0.3;
-  return 1.0;
+  if (c === 'ethereum' || c === 'bitcoin') return 1.5;
+  if (ULTRA_LOW_FEE_CHAINS.has(c)) return 0.02;
+  if (LOW_FEE_CHAINS.has(c)) return 0.08;
+  return 0.25;
+}
+
+/** Pick the cheapest viable chain among the protocol's listed chains, preserving list order on ties. */
+export function cheapestChain(p: SnapshotProtocol): string {
+  if (p.chains.length === 0) return 'its main chain';
+  let best = p.chains[0]!;
+  let bestGas = gasPerTx(best);
+  for (let i = 1; i < p.chains.length; i++) {
+    const ch = p.chains[i]!;
+    const g = gasPerTx(ch);
+    if (g < bestGas) {
+      best = ch;
+      bestGas = g;
+    }
+  }
+  return best;
 }
 
 /** The mechanism a category farms with: its action, its second action, and its fee rate. */
@@ -81,69 +110,63 @@ export function mechanismFor(p: SnapshotProtocol): Mechanism {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return { action: `Supply $1,000 USDC to ${name} and keep the loan-to-value under 50%`, second: 'borrow $100 USDC against the supply, then repay it the same week', feeRate: 0.001 };
+    return { action: `Supply $1,000 USDC to ${name} and keep the loan-to-value under 50%`, second: 'borrow $100 USDC against the supply, then repay it the same week', feeRate: 0.0005 };
   }
   if (c.includes('dex') || c.includes('leveraged farm')) {
-    return { action: `Provide $1,000 of liquidity to ${name}'s largest pool and keep the position in range`, second: 'swap $50 through the pool so the position also records trading volume', feeRate: 0.003 };
+    return { action: `Provide $1,000 of liquidity to ${name}'s largest pool and keep the position in range`, second: 'swap $50 through the pool so the position also records trading volume', feeRate: 0.0015 };
   }
   if (c.includes('bridge')) {
-    return { action: `Bridge $1,000 USDC through ${name} to its destination chain and use the bridged funds in its app`, second: 'bridge $50 back the other way to record a round trip', feeRate: 0.001 };
+    return { action: `Bridge $1,000 USDC through ${name} to its destination chain and use the bridged funds in its app`, second: 'bridge $50 back the other way to record a round trip', feeRate: 0.0005 };
   }
   if (c.includes('staking') || c.includes('restak')) {
-    return { action: `Stake $1,000 of the chain's staking asset through ${name} and keep the receipt token`, second: 'restake the receipt once, so the position records a second delegation', feeRate: 0.001 };
+    return { action: `Stake $1,000 of the chain's staking asset through ${name} and keep the receipt token`, second: 'restake the receipt once, so the position records a second delegation', feeRate: 0.0005 };
   }
   if (c.includes('perpetual') || c.includes('derivative')) {
-    return { action: `Deposit $1,000 USDC as margin on ${name} and open one small hedged position`, second: 'close the hedge and reopen it once, so the account records two fills', feeRate: 0.003 };
+    return { action: `Deposit $1,000 USDC as margin on ${name} and open one small hedged position`, second: 'close the hedge and reopen it once, so the account records two fills', feeRate: 0.0015 };
   }
   if (c.includes('prediction')) {
-    return { action: `Fund $1,000 and place one market position on ${name} in a market that settles within the month`, second: 'place a second $25 position in a different market', feeRate: 0.003 };
+    return { action: `Fund $1,000 and place one market position on ${name} in a market that settles within the month`, second: 'place a second $25 position in a different market', feeRate: 0.0015 };
   }
   if (c.includes('curator') || c.includes('allocator') || c.includes('onchain capital')) {
-    return { action: `Deposit $1,000 into a ${name} vault and keep the vault shares for the whole hold`, second: 'deposit a further $50 into a second vault of the same curator', feeRate: 0.001 };
+    return { action: `Deposit $1,000 into a ${name} vault and keep the vault shares for the whole hold`, second: 'deposit a further $50 into a second vault of the same curator', feeRate: 0.0005 };
   }
   if (c.includes('stable')) {
-    return { action: `Mint or deposit $1,000 of the stable asset through ${name} and hold it`, second: 'swap $50 of the stable asset and swap it back to record usage', feeRate: 0.001 };
+    return { action: `Mint or deposit $1,000 of the stable asset through ${name} and hold it`, second: 'swap $50 of the stable asset and swap it back to record usage', feeRate: 0.0005 };
   }
   if (c.includes('rwa')) {
-    return { action: `Mint $1,000 of ${name}'s yield-bearing asset and hold it for the whole hold`, second: 'claim or compound the yield once mid-hold', feeRate: 0.001 };
+    return { action: `Mint $1,000 of ${name}'s yield-bearing asset and hold it for the whole hold`, second: 'claim or compound the yield once mid-hold', feeRate: 0.0005 };
   }
   if (c.includes('insurance')) {
-    return { action: `Buy $1,000 of cover from ${name} and keep the policy for the whole hold`, second: 'file a test claim check on the policy page, without claiming', feeRate: 0.001 };
+    return { action: `Buy $1,000 of cover from ${name} and keep the policy for the whole hold`, second: 'file a test claim check on the policy page, without claiming', feeRate: 0.0005 };
   }
   if (c.includes('basis')) {
-    return { action: `Deposit $1,000 into ${name}'s delta-neutral vault and keep the position open`, second: 'top the vault up by $50 once mid-hold', feeRate: 0.001 };
+    return { action: `Deposit $1,000 into ${name}'s delta-neutral vault and keep the position open`, second: 'top the vault up by $50 once mid-hold', feeRate: 0.0005 };
   }
   if (c.includes('yield')) {
-    return { action: `Deposit $1,000 into ${name}'s highest-yield strategy and keep it compounding`, second: 'harvest and re-deposit the yield once mid-hold', feeRate: 0.003 };
+    return { action: `Deposit $1,000 into ${name}'s highest-yield strategy and keep it compounding`, second: 'harvest and re-deposit the yield once mid-hold', feeRate: 0.0015 };
   }
   if (c.includes('index')) {
-    return { action: `Buy $1,000 of ${name}'s index and hold it for the whole hold`, second: 'rebalance the index holding once, even by $50', feeRate: 0.003 };
+    return { action: `Buy $1,000 of ${name}'s index and hold it for the whole hold`, second: 'rebalance the index holding once, even by $50', feeRate: 0.0015 };
   }
   if (c.includes('chain')) {
-    return { action: `Bridge $1,000 USDC to the chain through its own bridge and use it in one native app`, second: 'make one $50 swap on the chain so the wallet records native activity', feeRate: 0.001 };
+    return { action: `Bridge $1,000 USDC to the chain through its own bridge and use it in one native app`, second: 'make one $50 swap on the chain so the wallet records native activity', feeRate: 0.0005 };
   }
-  return { action: `Deposit $1,000 of USDC into ${name} and keep the position open for the whole hold`, second: 'make one $50 deposit or swap so the wallet records a second action', feeRate: 0.001 };
+  return { action: `Deposit $1,000 of USDC into ${name} and keep the position open for the whole hold`, second: 'make one $50 deposit or swap so the wallet records a second action', feeRate: 0.0005 };
 }
 
-/** The first chain a protocol names, or a neutral phrase. */
-function chainOf(p: SnapshotProtocol): string {
-  return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
-}
-
-/** Net one farm at a ticket, with the band's top as the THIN test. */
+/** Net one farm at a ticket on the expected-value basis using the cheapest viable listed chain. */
 export function farmEconomics(p: SnapshotProtocol, implied: number, bandHi: number, age: number | null, ticket: number = TICKET_USD, share: number = AIRDROP_SHARE): FarmEconomics {
-  const chain = chainOf(p);
-  const gasTx = gasPerTx(chain);
-  // 3 setup transactions, 1 a week of upkeep, 2 to exit.
+  const farmChain = cheapestChain(p);
+  const gasTx = gasPerTx(farmChain);
   const holdDays = holdDaysFor(age);
-  const upkeepWeeks = Math.max(1, Math.round(holdDays / 7));
-  const gas = gasTx * (3 + upkeepWeeks + 2);
+  const gas = gasTx * TX_COUNT;
   const fees = mechanismFor(p).feeRate * ticket;
   const forgone = FORGONE_YIELD * ticket * (holdDays / 365);
   const costs = gas + fees + forgone + FRICTION_USD;
   const slice = share * implied * (ticket / p.tvl_usd);
   const net = slice - costs;
-  const hours = (5 + 15 + 10 + upkeepWeeks * 10 + 10 + 15) / 60;
+  const nativeL1 = farmChain.toLowerCase() === 'ethereum' || farmChain.toLowerCase() === 'bitcoin';
+  const hours = (5 + (nativeL1 ? 5 : 10) + 15 + 5 + 5 + 5 + 10) / 60;
   const netPerHour = net / hours;
   const breakEven = (costs * p.tvl_usd) / (share * ticket);
   const netHalf = share * (implied * 0.5) * (ticket / p.tvl_usd) - costs;
@@ -151,6 +174,7 @@ export function farmEconomics(p: SnapshotProtocol, implied: number, bandHi: numb
   const verdict = netHalf > 0 ? 'ROBUST' : net > 0 ? 'FARM' : netTop > 0 ? 'THIN' : 'SKIP';
   const round2 = (n: number): number => Math.round(n * 100) / 100;
   return {
+    farmChain,
     verdict,
     slice: round2(slice),
     gas: round2(gas),
@@ -173,20 +197,20 @@ function stepText(text: string, cost: string, time: string): string {
   return s;
 }
 
-/** A protocol's farm plan: eight steps, each an action with a cost and a time. */
-export function farmSteps(p: SnapshotProtocol, age: number | null, holdDays: number): string[] {
-  const chain = chainOf(p);
+/** A protocol's farm plan: eight concrete steps on its cheapest viable chain, with passive hold checks. */
+export function farmSteps(p: SnapshotProtocol, _age: number | null, holdDays: number): string[] {
+  const chain = cheapestChain(p);
   const mech = mechanismFor(p);
   const gas = gasPerTx(chain);
-  const gasStr = gas >= 1 ? `$${gas.toFixed(0)}` : `$${gas.toFixed(2)}`;
-  const upkeepWeeks = Math.max(1, Math.round(holdDays / 7));
+  const gasStr = `$${gas.toFixed(2)}`;
   const forgone = (FORGONE_YIELD * TICKET_USD * (holdDays / 365)).toFixed(2);
   const fees = (mech.feeRate * TICKET_USD).toFixed(2);
-  const onEthereum = chain.toLowerCase() === 'ethereum';
-  const move = onEthereum
-    ? `Send $1,000 USDC from an exchange to the fresh wallet on Ethereum`
-    : `Bridge $1,000 USDC to ${chain} from Ethereum and keep the bridge receipt`;
-  const moveCost = onEthereum ? 'about $5 of exchange withdrawal fees' : `about $5 of bridge fees plus ${gasStr} of gas`;
+  const low = chain.toLowerCase();
+  const isNativeL1 = low === 'ethereum' || low === 'bitcoin';
+  const move = isNativeL1
+    ? `Withdraw $1,000 USDC directly from an exchange to the fresh wallet on ${chain}`
+    : `Fund $1,000 USDC onto ${chain} via direct exchange withdrawal or a low-fee bridge and keep the receipt`;
+  const moveCost = isNativeL1 ? 'about $1.50 of withdrawal/routing friction' : `about $1.50 of routing/bridge friction`;
   return [
     stepText(
       'Use a fresh wallet that holds only the $1,000 you plan to farm, and keep its seed phrase offline on paper',
@@ -196,37 +220,37 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, holdDays: num
     stepText(
       `${move} so the farm's funds never mix with your main wallet`,
       moveCost,
-      onEthereum ? '10 minutes' : '15 minutes',
+      isNativeL1 ? '5 minutes' : '10 minutes',
     ),
     stepText(
       `${mech.action} on ${chain}`,
-      `$1,000 of capital, about ${gasStr} of gas per transaction and $${fees} of protocol fees`,
+      `$1,000 of capital, about ${gasStr} of gas per transaction (2 setup txs) and $${fees} of protocol fees`,
       '15 minutes to set up',
     ),
     stepText(
-      `Make a second, different qualifying action on ${chain}: ${mech.second}`,
+      `Make one mid-hold qualifying action on ${chain}: ${mech.second}`,
       `about ${gasStr} of gas`,
-      '10 minutes',
+      '5 minutes',
     ),
     stepText(
-      `Do one qualifying action each week for ${upkeepWeeks} weeks, such as a deposit, a swap, a vote or a claim`,
-      `about ${gasStr} of gas a week`,
-      '10 minutes a week',
+      `Check ${p.name}'s points or position dashboard passively twice during the hold to verify accrual without extra paid transactions`,
+      'no transaction fee',
+      '5 minutes total',
     ),
     stepText(
-      `Hold the position for at least ${holdDays} days so the activity is counted in more than one snapshot`,
-      `the $1,000 stays in the position and forgoes about $${forgone} of yield`,
+      `Hold the ${chain} position passively for at least ${holdDays} days so activity spans multiple snapshots`,
+      `about $${forgone} net opportunity-cost spread (2% annualized)`,
       `${holdDays} days`,
     ),
     stepText(
-      `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes`,
-      'no fee to check, and never pay to claim',
-      '10 minutes',
+      `Before withdrawing on ${chain}, open ${p.name}'s official points or rewards page and verify eligibility`,
+      'about ' + gasStr + ' of gas if claiming',
+      '5 minutes',
     ),
     stepText(
-      `Withdraw the position, then write the wallet, the dates and every transaction hash in a farm log`,
+      `Withdraw the position on ${chain}, then record the wallet, dates and transaction hashes in a farm log`,
       `about ${gasStr} of gas to exit`,
-      '15 minutes',
+      '10 minutes',
     ),
   ];
 }

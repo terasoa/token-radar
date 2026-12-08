@@ -3,22 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lantern Radar: pre-token protocols ranked by implied value</title>
+<title>Lantern Radar: expected launch value &amp; farm economics</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <a class="skip" href="#board">Skip to the board</a>
 <header class="masthead">
   <div class="masthead-in">
-    <p class="kicker">Token launch radar &middot; DefiLlama snapshot 14 Nov 2026 &middot; 758 protocols</p>
-    <h1>Lantern Radar</h1>
-    <p class="lede">Which protocol without a token is worth farming next &mdash; and whether a $1,000 ticket pays for the farming. Every value is fitted from this snapshot's own traded tokens, and every farm is netted to the dollar.</p>
+    <div class="mast-top">
+      <div>
+        <p class="kicker" id="kicker">Token launch radar &middot; DefiLlama snapshot 14 Nov 2026 &middot; 758 protocols</p>
+        <h1>Lantern Radar</h1>
+      </div>
+      <p class="lede">Ranks protocols that record no token yet by probability-weighted expected value (conditional launch value &times; peer-record token odds), and nets every $1,000 farm to the dollar.</p>
+    </div>
     <p class="model-line" id="model-line"></p>
-    <div class="stats" id="stats"></div>
+    <div class="integrity-strip" id="integrity-strip"></div>
   </div>
 </header>
 <main>
-  <section class="cards" id="top-cards" aria-label="Top five farms"></section>
+  <section class="evidence-row" id="evidence-row" aria-label="Held-out model evidence and cohort calibration"></section>
+  <section class="cards" id="top-cards" aria-label="Top five expected value farms"></section>
   <nav class="tabs" aria-label="Views">
     <button data-tab="board" class="on">Board</button>
     <button data-tab="early">Early finds</button>
@@ -37,14 +42,21 @@
       <label class="check"><input id="f-watch" type="checkbox"> Watchlist only</label>
       <span class="proof" id="proof"></span>
     </div>
-    <p class="hint">Click a row for the protocol's detail view: how its value is built, its farm plan, and what it earns at three ticket sizes. Sort by any column heading.</p>
     <div class="table-wrap">
       <table id="board-table">
         <thead><tr>
-          <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th data-sort="category">Category</th>
-          <th data-sort="chains">Chains</th><th data-sort="tvl_usd">TVL</th><th data-sort="change_7d">7d</th>
-          <th data-sort="age_days">Age</th><th data-sort="implied_value_usd">Implied value</th>
-          <th>Band P10&ndash;P90</th><th data-sort="verdict">Verdict</th><th data-sort="net_per_hour_usd">Net / hour</th>
+          <th data-sort="rank">#</th>
+          <th data-sort="name">Protocol</th>
+          <th data-sort="category">Category</th>
+          <th data-sort="chains">Chain</th>
+          <th data-sort="tvl_usd" class="num">TVL / 7d</th>
+          <th data-sort="conditional_value_usd" class="num">Cond. value</th>
+          <th data-sort="token_odds" class="num">Odds</th>
+          <th data-sort="implied_value_usd" class="num">Expected</th>
+          <th>Band P25&ndash;P75</th>
+          <th data-sort="verdict">Verdict</th>
+          <th data-sort="net_per_hour_usd" class="num">Net / hr</th>
+          <th data-sort="break_even_usd" class="num">Break-even</th>
         </tr></thead>
         <tbody id="board-body"></tbody>
       </table>
@@ -54,16 +66,16 @@
 
   <section id="tab-early" class="tab">
     <h2>Early finds</h2>
-    <p>Board rows that are new (listed within 180 days) or rising (TVL up more than 20% in seven days). These are the launches the radar exists to catch early; their values are small because their TVL is small, not because the model doubts them.</p>
+    <p>Board rows that are new (listed within 180 days) or rising (TVL up more than 20% in seven days). Expected values reflect both conditional scale and peer-record odds.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>7d</th><th>Age</th><th>Implied value</th><th>Verdict</th><th>Net / hour</th></tr></thead>
+      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th><th class="num">Cond. value</th><th class="num">Odds</th><th class="num">Expected</th><th>Verdict</th><th class="num">Net / hr</th></tr></thead>
       <tbody id="early-body"></tbody>
     </table></div>
   </section>
 
   <section id="tab-rota" class="tab">
     <h2>Weekly rota: farm this budget</h2>
-    <p>Give the rota a budget and the hours you can spend each week, and it spends them on the best net per hands-on hour &mdash; one farm per chain at first, so a single chain's gas spike cannot eat the week. The rota is computed live from this board; change the inputs and it re-plans.</p>
+    <p>Give the rota a budget and weekly hours, and it allocates them by highest expected net per hands-on hour &mdash; one farm per chain first, on the same expected-value netting as the board.</p>
     <div class="rota-inputs">
       <label>Budget <input id="rota-budget" type="number" min="1000" max="100000" step="500" value="5000"> USD</label>
       <label>Hours / week <input id="rota-hours" type="number" min="1" max="40" step="1" value="5"> h</label>
@@ -71,39 +83,40 @@
     </div>
     <p class="rota-sum" id="rota-sum"></p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Week</th><th>Protocol</th><th>Chain</th><th>Ticket</th><th>Net</th><th>Net / hour</th><th>Do this week</th></tr></thead>
+      <thead><tr><th>Week</th><th>Protocol</th><th>Chain</th><th class="num">Ticket</th><th class="num">Exp. net</th><th class="num">Net / hr</th><th>Do this week</th></tr></thead>
       <tbody id="rota-body"></tbody>
     </table></div>
   </section>
 
   <section id="tab-aside" class="tab">
-    <h2>Set aside: pre-token, not ranked</h2>
-    <p>These protocols record no token, and the board still does not rank them: each is a wrapped, staked or bridged product of a token that already trades, an exchange, or a versioned pool of another protocol. A wrapped token is not a token that does not exist yet. The traded protocols are listed apart under the same rule in the calibration tab.</p>
-    <p class="count" id="aside-count"></p>
+    <h2>Set aside: accounted for, not ranked</h2>
+    <p id="aside-count"></p>
+    <div class="aside-summary" id="aside-summary"></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Why it is set aside</th></tr></thead>
+      <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Why it is set aside</th></tr></thead>
       <tbody id="aside-body"></tbody>
     </table></div>
   </section>
 
   <section id="tab-calibration" class="tab">
-    <h2>Calibration: the traded tokens the curve learned from</h2>
-    <p>Every traded protocol that passes the board's own exclusion rule, priced by the fitted curve next to its real market cap. The curve's typical miss is the honest width of the board's bands.</p>
+    <h2>Calibration: traded comps &amp; peer-record odds</h2>
+    <p>Every traded protocol passing the exclusion rule priced by the fitted curve next to its real market cap, alongside peer-record token odds calibration across comparable protocols.</p>
     <div class="chart" id="scatter"></div>
+    <div class="chart" id="odds-cal"></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Curve says</th><th>Miss</th></tr></thead>
+      <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Curve says</th><th class="num">Miss</th></tr></thead>
       <tbody id="cal-body"></tbody>
     </table></div>
   </section>
 
   <section id="tab-method" class="tab">
-    <h2>Method &amp; backtest</h2>
+    <h2>Method &amp; held-out backtest</h2>
     <div id="method-body"></div>
     <div class="chart" id="hist"></div>
   </section>
 </main>
 <footer>
-  <p>Lantern Radar ranks what a launch would be worth if a protocol's record stayed as it is. It never predicts whether or when a token is issued, and an implied value is the model's claim, never a promise. Source: DefiLlama snapshot, 14 Nov 2026. Built for make.fun's token-radar-01 bounty.</p>
+  <p>Lantern Radar ranks protocols that record no token by probability-weighted expected value from snapshot fields. It never promises whether or when a token is issued. Source: DefiLlama snapshot, 14 Nov 2026. Built for make.fun's token-radar-01 bounty.</p>
 </footer>
 <div class="detail-veil" id="veil" hidden></div>
 <aside class="detail" id="detail" hidden aria-label="Protocol detail"></aside>

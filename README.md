@@ -4,17 +4,18 @@
 
 # Lantern Radar
 
-Lantern Radar ranks the protocols that record no token yet by what a launch
-would be worth, and answers the question the ranking alone cannot: does
-farming it at a $1,000 ticket actually pay? It reads a sealed DefiLlama
-snapshot (758 protocols, fetched 14 Nov 2026), scores all 198 launch
-candidates — the 40 on the watchlist plus 158 more, above and below the
-$50M floor — and hands in a static dashboard: a sortable, filterable board
-with a P10–P90 band and a rank range per row, netted farm verdicts, a detail
-view for every protocol with its value breakdown and farm plan, a weekly
-rota that spends a budget on the best net per hands-on hour, early finds, a
-set-aside list, a calibration tab, and a model lab that publishes the contest
-between four estimators.
+Lantern Radar ranks the protocols that record no token yet by
+probability-weighted expected launch value (`conditional_value x token_odds`),
+and answers whether farming a $1,000 ticket pays after gas, fees, forgone
+yield, and friction. It reads a sealed DefiLlama snapshot (758 protocols,
+fetched 14 Nov 2026), accounts for every protocol in the snapshot, scores all
+198 launch candidates — the 40 on the watchlist plus 158 more — and hands in a
+static dashboard (<54 KB total source): an evidence-first cover with
+held-out metrics and cohort calibration, a sortable/filterable board with
+P25–P75 bands and bootstrap P10–P90 rank ranges, browser-refitted curve
+verification (`198/198`), netted farm verdicts, a detail drawer (value build,
+odds basis, 8-step farm plan, sensitivity, nearest traded peers), a live weekly
+rota, early finds, set-aside accounting, calibration views, and a model lab.
 
 This is an entry for the [make.fun](https://make.fun/c/token-radar-01)
 token-radar-01 bounty ($1,325, 10 paid places).
@@ -26,70 +27,103 @@ only, and the dashboard is plain static files with no network requests.
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
-# then serve out/ and open out/dashboard/
-python3 -m http.server --directory out 8080
+# run the local verification suite (optionally pass SNAPSHOT_PATH=<snapshot.json>)
+node --test test.ts
 ```
 
 Run it twice and the outputs are byte-identical: the program is
 deterministic, and the sealed snapshot never moves.
 
-## The model (lantern-1)
+## The model (`lantern-5`)
 
-Implied value is the model's claim, not a promise, and it never predicts
-whether or when a token is issued:
+Implied value on the board is a **probability-weighted expected launch value**,
+not a promise, and never predicts whether or when a token is issued:
 
 ```text
-implied = curve(TVL) x category x growth x season x breadth
+conditional_value = curve(TVL) x growth
+expected_value    = conditional_value x token_odds
 ```
 
-The curve is not asserted — it is chosen. Four estimators are fitted on the
-traded protocols that pass the board's own exclusion rule (92 comps, 3
-outliers trimmed at 2.5 MAD-sigmas) and judged by leave-one-out median
-miss: a flat median multiple, a log-log OLS curve, the trimmed OLS curve,
-and a Theil–Sen median slope. The winner is the lowest leave-one-out miss,
-ties broken by the time-split miss (fit pre-2024, tested on newer tokens).
-The page publishes the whole contest, so the choice can be checked.
+### 1. Five-way size-curve contest
 
-- **curve** — `10^(a + b x log10(TVL))` with the winner's fitted `a` and `b`;
-  a slope under 1 compresses big TVL, which is what the traded tokens show.
-- **category** — the shrunk median residual of the curve in that category,
-  clamped to x0.5–x2; 1 when a category has no traded comp.
-- **growth** — `1 + 0.5 x clamp(change_7d, -50, 100) / 100`, with a fall
-  penalised 1.5x.
-- **season** — `0.7 + 0.3 x min(age_days, 1095) / 1095`; an unknown listing
-  date scores 0.85. Older without a token reads as more due, never as a
-  promise.
-- **breadth** — `1 + 0.02 x min(chains - 1, 5)`.
+Five estimators are fitted on the 92 traded calibration comps passing the
+watchlist exclusion rule and evaluated strictly out-of-sample on leave-one-out
+(LOO, `n=92`) and pre-2024 time-split (`<2024-01-01` train -> `2024+` test,
+`n=41`):
 
-Uncertainty is the comps' own miss: the P10–P90 band comes from the
-leave-one-out residuals, and a row's rank range is its P10–P90 rank over 60
-seeded bootstrap refits of the curve.
+| Estimator | Formula / method | LOO miss | LOO <=3x | Time-split miss | TS <=3x |
+|---|---|---:|---:|---:|---:|
+| `flat` | median mcap/TVL (`x0.2293`) | x4.65 | 38.0% | x4.52 | 36.6% |
+| `ols` | log-log OLS | x3.27 | 45.7% | x2.04 | 56.1% |
+| `trimmed` *(chosen)* | OLS after 2.5 MAD-sigma trim | **x3.02** | **48.9%** | x2.75 | **58.5%** |
+| `theil-sen` | median pairwise slope | x3.56 | 43.5% | x2.16 | 56.1% |
+| `huber` | Huber IRLS (`k = 1.345 sigma`) | x3.40 | 44.6% | x2.42 | 56.1% |
 
-## The farm verdict
+### 2. Held-out value term gate
 
-Every farm is netted at a $1,000 ticket and a 10% airdrop share to
-depositors, pro-rata on TVL: `slice = 10% x implied x $1,000 / TVL`, minus
-chain gas (9 transactions), protocol fees, 4% forgone yield over the hold,
-and $5 of friction for bridging, approvals and failed transactions. On this
-snapshot the verdicts come out ROBUST 49, FARM 46, THIN 99, SKIP 4.
+Optional tilts on top of the winning `trimmed` curve (`log10 mcap = 3.5116 + 0.4489 log10 TVL`)
+were evaluated on both held-out LOO and pre-2024 time-split (with zero leakage
+inside every fold). Only tilts that did not worsen both held-out tests were kept:
 
-- **ROBUST** — net above $0 even if the launch comes in at half the implied value.
-- **FARM** — net above $0 at the implied value.
-- **THIN** — net above $0 only at the top of the P10–P90 band.
-- **SKIP** — net below $0 even there.
+| Term | Status | LOO miss | LOO <=3x | LOO <=10x | Time-split miss | TS <=3x | TS <=10x |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `curve` (baseline) | base | x3.02 | 48.9% (45/92) | 77.2% (71/92) | x2.75 | 58.5% (24/41) | 82.9% (34/41) |
+| `growth` (7d TVL) | **kept** | **x2.77** | **51.1% (47/92)** | 77.2% (71/92) | **x2.64** | 58.5% (24/41) | 82.9% (34/41) |
+| `category` (residual) | dropped | x3.20 | 47.8% (44/92) | 78.3% (72/92) | x2.52 | 58.5% (24/41) | 78.0% (32/41) |
+| `season` (age) | dropped | x2.94 | 52.2% (48/92) | 77.2% (71/92) | x2.35 | 56.1% (23/41) | 75.6% (31/41) |
+| `breadth` (chains) | dropped | x3.05 | 50.0% (46/92) | 77.2% (71/92) | x2.80 | 58.5% (24/41) | 80.5% (33/41) |
 
-The giants fail this test on purpose: at $1,000 a $2.7B protocol's slice is
-a few dollars against Ethereum gas, while a small protocol on a cheap chain
-pays. The weekly rota is built on the same arithmetic: it spends a reader's
-budget and hours on the best net per hands-on hour, one farm per chain
-first, so a single chain's gas spike cannot eat the week.
+`category`, `season`, and `breadth` worsened held-out LOO miss (even at 0.5x
+shrinkage), so they are dropped (`x1.00`) in `lantern-5`. Final conditional
+value metrics: **LOO miss x2.77** (`47/92` = 51.1% <=3x, `71/92` = 77.2% <=10x),
+**Time-split miss x2.64** (`24/41` = 58.5% <=3x, `34/41` = 82.9% <=10x).
 
-## The board, and what is set aside
+### 3. Peer-record token odds & bands
 
-The board holds 198 rows: every protocol that records no token and passes
-the watchlist rule's exclusions (no exchange, no versioned pool, no
-wrapped / staked / bridged product, no exchange-branded name), including
-all 40 watchlist slugs. The dashboard sets the rest apart instead of
-hiding them: 144 pre-token protocols are listed with their reason, and the
-traded protocols appear in the calibration tab at their real market caps,
-never mixed into the ranking.
+A deterministic L2-regularized logistic model (`lambda = 6.0`) estimates the
+probability that a comparable non-excluded protocol records a token (`n = 442`:
+244 token-recording, 198 recording no token), using only TVL, listing age,
+unknown-date flag, chain count, 7d TVL change, and shrunk category peer rate —
+never `mcap_usd`, `gecko_id`, or `symbol` except as the binary label:
+
+- **Held-out LOO (`n=442`)**: **AUC 0.7836**, **Brier 0.1878** (quartile predicted vs
+  observed rates: Q1 `23.0%` vs `21.8%`, Q2 `46.6%` vs `46.9%`, Q3 `66.5%` vs
+  `65.5%`, Q4 `84.5%` vs `86.5%`).
+- **Time-split (`<2025-01-01` train `n=157` -> `2025+` test `n=226`)**: **AUC 0.6128**, **Brier 0.2289**.
+
+Uncertainty uses the **P25–P75 band** from the final model's LOO residuals
+(`x0.3844` to `x4.4859`) alongside P10–P90 rank ranges over 60 seeded bootstrap
+curve refits.
+
+## The farm verdict (expected-value basis)
+
+Every farm is netted coherently on `expected_value = conditional_value x token_odds`
+at a $1,000 ticket and a 10% depositor share, pro-rata on TVL:
+`slice = 10% x expected_value x $1,000 / TVL`, selecting each protocol's
+cheapest viable listed chain and deducting 5 on-chain transactions (2 setup,
+1 mid-hold action, 2 claim/exit; passive hold checks incur no tx fees) at
+$0.02 ultra-low L1 / $0.08 L2 / $1.50 Ethereum-or-Bitcoin gas per tx,
+protocol fees (0.05%–0.15%), 2% annualized net forgone yield spread over
+30–45 days, and $1.50 routing/approval friction. On this snapshot the
+verdicts are **ROBUST 82, FARM 58, THIN 51, SKIP 7** (198 total, 140 paying):
+
+- **ROBUST (82)** — net above $0 even at 0.5x expected value.
+- **FARM (58)** — net above $0 at 1.0x expected value.
+- **THIN (51)** — net above $0 only at the top of the P25–P75 band (`x4.49`).
+- **SKIP (7)** — net at or below $0 even at the top of the P25–P75 band.
+
+## Integrity accounting (758 / 758 protocols)
+
+Every single protocol in the snapshot is accounted for in `radar.integrity`
+with zero remainder (`198 + 92 + 324 + 144 + 0 = 758`):
+
+- **Ranked board**: **198** protocols recording no token and passing the exclusion
+  rule (**40/40** watchlist + 158 additional).
+- **Traded calibration comps**: **92** token-recording protocols with positive
+  TVL and market cap passing the exclusion rule.
+- **Token-recording set aside**: **324** protocols (152 missing or non-positive
+  market cap; 89 wrapped/staked/bridged product; 67 versioned pool; 14 exchange;
+  2 wrapped/staked name).
+- **No-token-recorded set aside**: **144** protocols (86 wrapped/staked/bridged
+  product; 42 exchange; 11 versioned pool; 5 wrapped/staked name).
+- **Remainder**: **0**.

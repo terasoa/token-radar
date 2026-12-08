@@ -1,13 +1,13 @@
-// Lantern Radar (lantern-1): a token launch radar for make.fun's token-radar-01 bounty.
+// Lantern Radar (lantern-5): a token launch radar for make.fun's token-radar-01 bounty.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or
-// --input <file|dir>), fits its value model on the snapshot's own traded
-// protocols, ranks every launch candidate by implied value, nets each
-// candidate's farm at a $1,000 ticket, and writes the ranked board to
-// /output/board.json, the dashboard's data beside the page, and the
-// dashboard plus its screenshots into /output. Last, it writes
-// /output/dossier.json, the summary the judge reads, with the vendored
-// make.fun library.
+// --input <file|dir>), fits a 5-way value curve contest (including Huber
+// robust regression), gates optional value tilts on two held-out tests
+// (leave-one-out and time-split), fits a peer-record token odds model from
+// non-leaking snapshot fields, ranks every launch candidate by
+// probability-weighted expected value, nets each farm at a $1,000 ticket
+// against P25-P75 LOO bands, accounts for every protocol in the snapshot,
+// and writes board.json, data.js, dashboard/, screenshots/ and dossier.json.
 //
 // Node 22, standard library only; the dashboard is plain static files with
 // no network. Run it twice and the outputs are byte-identical: the program
@@ -53,13 +53,17 @@ const { board, radar } = buildRadar(
   model,
   (p, implied) => {
     const e = farmEconomics(p, implied, model.band_hi, ageDays(snapshot.as_of, p.listed_at));
-    return { verdict: e.verdict, slice: e.slice, costs: e.costs, net: e.net, netPerHour: e.netPerHour, breakEven: e.breakEven, holdDays: e.holdDays, hours: e.hours, gas: e.gas, fees: e.fees, forgone: e.forgone };
+    return { farmChain: e.farmChain, verdict: e.verdict, slice: e.slice, costs: e.costs, net: e.net, netPerHour: e.netPerHour, breakEven: e.breakEven, holdDays: e.holdDays, hours: e.hours, gas: e.gas, fees: e.fees, forgone: e.forgone };
   },
   (p, age, holdDays) => farmSteps(p, age, holdDays),
 );
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`lantern radar: the model wrote a board the gate refuses: ${issue}\n`);
+  process.exit(1);
+}
+if (!radar.integrity.matches_total) {
+  process.stderr.write(`lantern radar: integrity mismatch (${radar.integrity.accounted} accounted vs ${radar.integrity.total} total)\n`);
   process.exit(1);
 }
 
@@ -103,7 +107,8 @@ const verdicts = Object.entries(radar.verdict_counts)
   .map(([v, n]) => `${v} ${n}`)
   .join(', ');
 process.stdout.write(
-  `lantern radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.set_aside_size} set aside, ${radar.live_size} live shown apart)\n` +
-    `lantern radar: model ${model.chosen.kind} (log10 mcap = ${model.chosen.intercept.toFixed(4)} + ${model.chosen.slope.toFixed(4)} log10 TVL), LOO miss x${model.loo_miss}, verdicts ${verdicts}\n` +
+  `lantern radar: ${radar.integrity.accounted}/${radar.integrity.total} protocols accounted (${radar.integrity.ranked} ranked, ${radar.integrity.watchlist}/40 watchlist, ${radar.integrity.traded_comps} comps, ${radar.integrity.traded_set_aside} traded set aside, ${radar.integrity.no_token_set_aside} no-token set aside)\n` +
+    `lantern radar: model ${model.chosen.kind} (log10 mcap = ${model.chosen.intercept.toFixed(4)} + ${model.chosen.slope.toFixed(4)} log10 TVL), LOO miss x${model.loo_miss} (${model.within_3x}/${model.comps} <=3x), TS miss x${model.time_split_miss}, P25-P75 x${model.band_lo}..x${model.band_hi}\n` +
+    `lantern radar: peer-record odds LOO AUC ${model.odds.loo_auc} Brier ${model.odds.loo_brier}, TS (${model.odds.ts_cutoff}) AUC ${model.odds.ts_auc} Brier ${model.odds.ts_brier}, verdicts ${verdicts}\n` +
     `lantern radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
